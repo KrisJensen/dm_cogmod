@@ -72,25 +72,21 @@ def kris_model(params, choice, reward, agent_state):
     bias: bias towards left
     lr_w: learning rate for wins (restricted to [0, 1])
     lr_l: learning rate for losses (restricted to [0, 1])
-    beta: softmax temperature for Q values
-    stubborn_thresh: number of repeated choices for stickiness to kick in (restricted to [-2, 8])
-    stubborn_temp: temperature for repetition effect
-    stub_steep: steepness of repetition effect
-    forget: forgetting rate for Q values
-    lr_c: learning rate multiplier for non-chosen option
+    beta: inverse temperature for Q values
+    forget: forgetting rate for Q values (restricted to [0, 1])
+    stubborn_thresh: number of repeated choices for 'stubbornness' to kick in
+    stubborn_temp: temperature for stubbornness effect
+    stub_steep: steepness of stubbornness effect
+    stick: tendency to stick with choice from the immediately preceding trial
     """
 
     # extract parameters
     bias, lr_w, lr_l, beta, forget, stubborn_thresh, stubborn_temp, stub_steep, stick = params
 
-    # we start by transforming the parameters to a reasonable initial distribution and range
-    lr_w, lr_l, forget = [jax.nn.sigmoid(val-0.5) for val in [lr_w, lr_l, forget]] # (0, 1)
-    bias = bias/2 # N(0, 0.5)
-    beta = beta + 1 # N(1,1)
-    stubborn_thresh = stubborn_thresh * 2 + 3 # N(3, 2)
-    stubborn_temp = stubborn_temp*0.5+0.5 # N(0.5,0.5)
-    stub_steep = stub_steep/2 + 1 # N(1, 0.5)
-    stick = stick/0.5+0.5
+    # we start by transforming some parameters to [0,1] and changing the initial distribution of others from N(0,1)
+    lr_w, lr_l, forget = [jax.nn.sigmoid(val) for val in [lr_w, lr_l, forget]] # (0, 1)
+    stubborn_thresh = stubborn_thresh * 2 + 3 # initial distribution N(3, 2)
+    stick = stick/2 + 0.5 # initial distribution N(0.5, 0.5)
 
     bias_arr = jnp.array([bias,-bias])
     if agent_state is None:
@@ -106,8 +102,8 @@ def kris_model(params, choice, reward, agent_state):
     # counter number of repeated choices and compute 'stubbornness' term.
     lefts = left*lefts + left # how many lefts in a row now?
     rights = right*rights + right # how many rights in a row now?
-    sticks = stubborn_temp*jax.nn.sigmoid(stub_steep*(jnp.array([lefts,rights])-stubborn_thresh)) # how sticky am I?
-    sticks = sticks + stick * jnp.array([left, right])
+    stubborn = jax.nn.sigmoid(stub_steep*(jnp.array([lefts,rights])-stubborn_thresh)) # how stubborn am I?
+    choice_history = stubborn_temp * stubborn + stick * jnp.array([left, right])
 
     # now compute appropriate learning rates
     lr_eff = reward*lr_w + (1-reward)*lr_l # effective learning rate depends on win vs. loss
@@ -121,7 +117,7 @@ def kris_model(params, choice, reward, agent_state):
     agent_state = jnp.array([Ql,Qr,lefts,rights]) # store updated agent state
 
     # compute final logits
-    logits = beta*jnp.array([Ql,Qr]) + sticks + bias_arr
+    logits = beta*jnp.array([Ql,Qr]) + choice_history + bias_arr
 
     return logits, agent_state
 
@@ -152,12 +148,10 @@ for param in fitting_result[2].transpose(2,0,1):
 
 # extract and transform the appropriate parameters
 stubborn_thresh, stubborn_temp, stub_steep = fitting_result[2][0][:, 5:8].T
-stubborn_thresh = stubborn_thresh * 2 + 3 # N(3, 2)
-stubborn_temp = stubborn_temp*0.5+0.5 # N(0.5,0.5)
-stub_steep = stub_steep/2 + 1 # N(1, 0.5)
+stubborn_thresh = stubborn_thresh * 2 + 3 # initial distribution N(3, 2)
 
 # compute the implied value effect
-xs = jnp.linspace(-5, 10, 101)
+xs = jnp.linspace(-2, 20, 101)
 ys = stubborn_temp[:, None] * jax.nn.sigmoid(stub_steep[:, None]*(xs[None, :]-stubborn_thresh[:, None]))
 
 # plot the result
@@ -166,7 +160,7 @@ for i in range(ys.shape[0]):
     plt.plot(xs, ys[i], alpha=0.5)
 plt.xlabel("number of consecutive choices")
 plt.ylabel("stickiness")
-plt.xlim(-5, 10)
+plt.ylim(-1.5,1.0)
 plt.show()
 plt.close()
 
